@@ -19,6 +19,7 @@
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 #include "tim.h"
+#include "usart.h"
 #include "gpio.h"
 
 /* Private includes ----------------------------------------------------------*/
@@ -28,12 +29,19 @@
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
-
+typedef struct {
+    float Kp, Ki, Kd;
+    float prev_error;
+    float integral;
+    float target;
+} PID_Controller;
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-
+#define ENCODER_RESOLUTION 1000  // 编码器分辨率，假设每转脉冲数
+#define CONTROL_PERIOD_MS 100    // 控制周期，ms
+#define MAX_PWM 100              // 最大PWM值
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -55,17 +63,39 @@ MotorHandle left_motor = {
     .in2_timer = &htim1, .in2_channel = TIM_CHANNEL_2,
     .decay_mode = SLOW_DECAY
 };
+
+PID_Controller pid_left = {2.0, 0.1, 0.01, 0, 0, 50};  // 目标速度50 RPM
+PID_Controller pid_right = {2.0, 0.1, 0.01, 0, 0, 50}; // 目标速度50 RPM
+
+int32_t prev_encoder_left = 0;
+int32_t prev_encoder_right = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 /* USER CODE BEGIN PFP */
-
+float PID_Calculate(PID_Controller *pid, float current_value);
+float GetMotorSpeed(TIM_HandleTypeDef *htim, int32_t *prev_count);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+float PID_Calculate(PID_Controller *pid, float current_value) {
+    float error = pid->target - current_value;
+    pid->integral += error;
+    float derivative = error - pid->prev_error;
+    pid->prev_error = error;
+    return pid->Kp * error + pid->Ki * pid->integral + pid->Kd * derivative;
+}
 
+float GetMotorSpeed(TIM_HandleTypeDef *htim, int32_t *prev_count) {
+    int32_t current_count = __HAL_TIM_GET_COUNTER(htim);
+    int32_t delta = current_count - *prev_count;
+    *prev_count = current_count;
+    // 假设控制周期为CONTROL_PERIOD_MS ms，计算RPM
+    // delta / ENCODER_RESOLUTION * (60000 / CONTROL_PERIOD_MS) RPM
+    return (float)delta / ENCODER_RESOLUTION * (60000.0 / CONTROL_PERIOD_MS);
+}
 /* USER CODE END 0 */
 
 /**
@@ -97,10 +127,9 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
-  MX_TIM3_Init();
   MX_TIM9_Init();
   MX_TIM1_Init();
-  MX_TIM4_Init();
+  MX_USART3_UART_Init();
   /* USER CODE BEGIN 2 */
   AT8236_Init(&left_motor);
   AT8236_Init(&right_motor);
@@ -113,9 +142,25 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-    AT8236_Forward(&left_motor, 30);
-    AT8236_Backward(&right_motor, 10);
-    HAL_Delay(100);
+    // 获取当前速度
+    float speed_left = GetMotorSpeed(&htim3, &prev_encoder_left);
+    float speed_right = GetMotorSpeed(&htim4, &prev_encoder_right);
+
+    // PID计算PWM输出
+    float pwm_left = PID_Calculate(&pid_left, speed_left);
+    float pwm_right = PID_Calculate(&pid_right, speed_right);
+
+    // 限制PWM范围
+    if (pwm_left > MAX_PWM) pwm_left = MAX_PWM;
+    if (pwm_left < 0) pwm_left = 0;
+    if (pwm_right > MAX_PWM) pwm_right = MAX_PWM;
+    if (pwm_right < 0) pwm_right = 0;
+
+    // 设置电机速度
+    AT8236_Forward(&left_motor, (uint8_t)pwm_left);
+    AT8236_Forward(&right_motor, (uint8_t)pwm_right);
+
+    HAL_Delay(CONTROL_PERIOD_MS);
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
